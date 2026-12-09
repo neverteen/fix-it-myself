@@ -21,19 +21,51 @@ async function ensureSchema(db) {
     await db`CREATE TABLE IF NOT EXISTS master_profiles (user_id text PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, specialty text NOT NULL DEFAULT 'Другое', city text NOT NULL DEFAULT '', experience_years integer NOT NULL DEFAULT 0, about text NOT NULL DEFAULT '')`;
     await db`CREATE TABLE IF NOT EXISTS reviews (repair_id text PRIMARY KEY REFERENCES repairs(id) ON DELETE CASCADE, master_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE, client_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE, rating integer NOT NULL CHECK (rating BETWEEN 1 AND 5), comment text NOT NULL DEFAULT '', created_at timestamptz NOT NULL DEFAULT now())`;
     await db`CREATE TABLE IF NOT EXISTS repair_events (id text PRIMARY KEY, repair_id text NOT NULL REFERENCES repairs(id) ON DELETE CASCADE, user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE, event text NOT NULL, created_at timestamptz NOT NULL DEFAULT now())`;
+    await db`CREATE TABLE IF NOT EXISTS repair_offers (id text PRIMARY KEY, repair_id text NOT NULL REFERENCES repairs(id) ON DELETE CASCADE, master_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE, price integer NOT NULL CHECK (price BETWEEN 100 AND 10000000), description text NOT NULL, status text NOT NULL DEFAULT 'pending', created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(), UNIQUE(repair_id, master_id))`;
     await db`CREATE TABLE IF NOT EXISTS user_tools (user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE, name text NOT NULL, PRIMARY KEY(user_id,name))`;
     await db`CREATE INDEX IF NOT EXISTS repairs_user_date ON repairs(user_id, created_at DESC)`;
-    if (process.env.ENABLE_DEMO_ACCOUNTS === 'true') {
-      const clientId = 'demo-client', masterId = 'demo-master';
-      await db`INSERT INTO users (id,email,name,password_hash,role,email_verified) VALUES (${clientId},'client.demo@domservice.example','Анна (демо)',${passwordHash('DemoClient2026!')},'client',true) ON CONFLICT (id) DO NOTHING`;
-      await db`INSERT INTO users (id,email,name,password_hash,role,email_verified) VALUES (${masterId},'master.demo@domservice.example','Алексей (демо)',${passwordHash('DemoMaster2026!')},'master',true) ON CONFLICT (id) DO NOTHING`;
-      await db`INSERT INTO master_profiles (user_id,specialty,city,experience_years,about) VALUES (${masterId},'Сантехника','Кызылорда',7,'Ремонт смесителей, труб и сантехники. Работаю аккуратно, заранее согласовываю стоимость.') ON CONFLICT (user_id) DO NOTHING`;
-      await db`INSERT INTO repairs (id,user_id,category,city,title,description,risk,status,checklist) VALUES ('demo-repair',${clientId},'Сантехника','Кызылорда','Протекает кран на кухне','После закрытия крана вода продолжает капать. Нужна помощь мастера.','low','Новая','[]'::jsonb) ON CONFLICT (id) DO NOTHING`;
-      await db`INSERT INTO repairs (id,user_id,master_id,category,city,title,description,risk,status,completion_note,checklist) VALUES ('demo-repair-done',${clientId},${masterId},'Мебель','Кызылорда','Шатается стул','Нужно закрепить ножку стула.','low','Завершена','Укрепил соединение и проверил устойчивость.','[]'::jsonb) ON CONFLICT (id) DO NOTHING`;
-      await db`INSERT INTO reviews (repair_id,master_id,client_id,rating,comment) VALUES ('demo-repair-done',${masterId},${clientId},5,'Приехал вовремя, всё аккуратно исправил.') ON CONFLICT (repair_id) DO NOTHING`;
-    }
+    if (process.env.ENABLE_DEMO_ACCOUNTS === 'true' && process.env.DEMO_ACCOUNT_PASSWORD?.length >= 16) await seedDemoData(db);
   })().catch(error => { schemaReady = null; throw error; });
   await schemaReady;
+}
+
+async function seedDemoData(db, resetProfiles = false) {
+  const demoPassword = process.env.DEMO_ACCOUNT_PASSWORD;
+  if (!demoPassword || demoPassword.length < 16) throw new Error('Demo password must contain at least 16 characters');
+  const accounts = [
+    ['demo-client', 'client.demo@domservice.example', 'Анна (демо)', 'client'],
+    ['demo-client-astana', 'client.astana@domservice.example', 'Данияр (демо)', 'client'],
+    ['demo-master', 'master.demo@domservice.example', 'Алексей (демо)', 'master'],
+    ['demo-master-2', 'master2.demo@domservice.example', 'Марат (демо)', 'master'],
+    ['demo-master-astana', 'master.astana@domservice.example', 'Айгерим (демо)', 'master'],
+    ['demo-master-almaty', 'master.almaty@domservice.example', 'Руслан (демо)', 'master'],
+  ];
+  for (const [id, email, name, role] of accounts) {
+    await db`INSERT INTO users (id,email,name,password_hash,role,email_verified) VALUES (${id},${email},${name},${passwordHash(demoPassword)},${role},true) ON CONFLICT (id) DO UPDATE SET password_hash=excluded.password_hash,email_verified=true`;
+  }
+  const profiles = [
+    ['demo-master', 'Сантехника', 'Кызылорда', 7, 'Ремонтирую смесители и трубы. Стоимость согласовываю до начала работ.'],
+    ['demo-master-2', 'Сантехника', 'Кызылорда', 4, 'Меняю краны, устраняю небольшие протечки и объясняю причину поломки.'],
+    ['demo-master-astana', 'Электрика', 'Астана', 6, 'Диагностика и безопасный ремонт домашней электрики.'],
+    ['demo-master-almaty', 'Мебель', 'Алматы', 5, 'Сборка и ремонт мебели. Работаю по Алматы.'],
+  ];
+  for (const [id, specialty, city, years, about] of profiles) {
+    if (resetProfiles) await db`INSERT INTO master_profiles (user_id,specialty,city,experience_years,about) VALUES (${id},${specialty},${city},${years},${about}) ON CONFLICT (user_id) DO UPDATE SET specialty=excluded.specialty,city=excluded.city,experience_years=excluded.experience_years,about=excluded.about`;
+    else await db`INSERT INTO master_profiles (user_id,specialty,city,experience_years,about) VALUES (${id},${specialty},${city},${years},${about}) ON CONFLICT (user_id) DO NOTHING`;
+  }
+  await db`INSERT INTO repairs (id,user_id,category,city,title,description,risk,status,checklist) VALUES ('demo-repair','demo-client','Сантехника','Кызылорда','Протекает кран на кухне','Вода капает даже после закрытия. Нужно заменить картридж или прокладку.','low','Новая','[]'::jsonb) ON CONFLICT (id) DO NOTHING`;
+  await db`INSERT INTO repairs (id,user_id,master_id,category,city,title,description,risk,status,completion_note,checklist) VALUES ('demo-repair-done','demo-client','demo-master','Мебель','Кызылорда','Шатается стул','Нужно закрепить ножку стула.','low','Завершена','Укрепил соединение и проверил устойчивость.','[]'::jsonb) ON CONFLICT (id) DO NOTHING`;
+  await db`INSERT INTO repairs (id,user_id,category,city,title,description,risk,status,checklist) VALUES ('demo-astana-repair','demo-client-astana','Электрика','Астана','Не работает розетка в спальне','После включения настольной лампы розетка перестала работать. Нужна диагностика электрика.','medium','Новая','[]'::jsonb) ON CONFLICT (id) DO NOTHING`;
+  await db`INSERT INTO repairs (id,user_id,category,city,title,description,risk,status,checklist) VALUES ('demo-astana-repair-2','demo-client-astana','Сантехника','Астана','Подтекает соединение под раковиной','Под сифоном появляется вода после использования раковины.','low','Новая','[]'::jsonb) ON CONFLICT (id) DO NOTHING`;
+  await db`INSERT INTO reviews (repair_id,master_id,client_id,rating,comment) VALUES ('demo-repair-done','demo-master','demo-client',5,'Приехал вовремя, всё аккуратно исправил.') ON CONFLICT (repair_id) DO NOTHING`;
+  await db`INSERT INTO repair_offers (id,repair_id,master_id,price,description,status) VALUES ('demo-offer-1','demo-repair','demo-master',9000,'Проверю картридж и соединения, заменю неисправную деталь. Материалы обсудим отдельно.','pending') ON CONFLICT (repair_id,master_id) DO NOTHING`;
+  await db`INSERT INTO repair_offers (id,repair_id,master_id,price,description,status) VALUES ('demo-offer-2','demo-repair','demo-master-2',12000,'Приеду сегодня, диагностирую смеситель и устраню протечку.','pending') ON CONFLICT (repair_id,master_id) DO NOTHING`;
+  await db`INSERT INTO repair_offers (id,repair_id,master_id,price,description,status) VALUES ('demo-offer-astana','demo-astana-repair','demo-master-astana',15000,'Проверю линию и розетку, объясню причину и согласую ремонт перед началом.','pending') ON CONFLICT (repair_id,master_id) DO NOTHING`;
+  await db`INSERT INTO repair_events (id,repair_id,user_id,event) VALUES ('demo-event-created','demo-repair','demo-client','Заявка создана') ON CONFLICT (id) DO NOTHING`;
+  await db`INSERT INTO repair_events (id,repair_id,user_id,event) VALUES ('demo-event-offer-1','demo-repair','demo-master','Мастер отправил предложение') ON CONFLICT (id) DO NOTHING`;
+  await db`INSERT INTO repair_events (id,repair_id,user_id,event) VALUES ('demo-event-offer-2','demo-repair','demo-master-2','Мастер отправил предложение') ON CONFLICT (id) DO NOTHING`;
+  await db`INSERT INTO repair_events (id,repair_id,user_id,event) VALUES ('demo-event-astana-created','demo-astana-repair','demo-client-astana','Заявка создана') ON CONFLICT (id) DO NOTHING`;
+  await db`INSERT INTO repair_events (id,repair_id,user_id,event) VALUES ('demo-event-astana-offer','demo-astana-repair','demo-master-astana','Мастер отправил предложение') ON CONFLICT (id) DO NOTHING`;
 }
 
 function passwordHash(password, salt = randomBytes(16).toString('hex')) {
@@ -201,12 +233,26 @@ export default async function handler(req, res) {
       return json(res, 200, { selected: !existing.length });
     }
     if (action === 'list') {
-      const repairs = user.id === 'demo-master'
-        ? await db`SELECT r.id,r.user_id,r.master_id,r.category,r.city,r.title,r.description,r.risk,r.status,r.photo_data AS photo,r.checklist,r.completion_note,r.created_at,r.updated_at,u.name AS client_name,CASE WHEN r.master_id=${user.id} THEN u.email ELSE NULL END AS client_email FROM repairs r JOIN users u ON u.id=r.user_id WHERE r.user_id='demo-client' ORDER BY r.created_at DESC LIMIT 100`
-        : user.role === 'master'
-        ? await db`SELECT r.id,r.user_id,r.master_id,r.category,r.city,r.title,r.description,r.risk,r.status,r.photo_data AS photo,r.checklist,r.completion_note,r.created_at,r.updated_at,u.name AS client_name,CASE WHEN r.master_id=${user.id} THEN u.email ELSE NULL END AS client_email FROM repairs r JOIN users u ON u.id=r.user_id LEFT JOIN master_profiles p ON p.user_id=${user.id} WHERE (r.master_id=${user.id} OR (r.master_id IS NULL AND r.status IN ('Новая','Нужен специалист') AND (p.city='' OR lower(r.city)=lower(p.city)))) AND r.user_id<>'demo-client' ORDER BY r.created_at DESC LIMIT 100`
-        : await db`SELECT r.id,r.user_id,r.master_id,r.category,r.city,r.title,r.description,r.risk,r.status,r.photo_data AS photo,r.checklist,r.completion_note,r.created_at,r.updated_at,u.name AS master_name,u.email AS master_email FROM repairs r LEFT JOIN users u ON u.id=r.master_id WHERE r.user_id=${user.id} ORDER BY r.created_at DESC LIMIT 100`;
+      const demo = user.id.startsWith('demo-');
+      const repairs = user.role === 'master'
+        ? await db`SELECT r.id,r.user_id,r.master_id,r.category,r.city,r.title,r.description,r.risk,r.status,r.photo_data AS photo,r.checklist,r.completion_note,r.created_at,r.updated_at,u.name AS client_name,CASE WHEN r.master_id=${user.id} THEN u.email ELSE NULL END AS client_email,(SELECT COUNT(*)::integer FROM repair_offers o WHERE o.repair_id=r.id AND o.status='pending') AS offer_count,(SELECT o.status FROM repair_offers o WHERE o.repair_id=r.id AND o.master_id=${user.id}) AS my_offer_status FROM repairs r JOIN users u ON u.id=r.user_id JOIN master_profiles p ON p.user_id=${user.id} WHERE (r.user_id LIKE 'demo-%')=${demo} AND (r.master_id=${user.id} OR EXISTS (SELECT 1 FROM repair_offers o WHERE o.repair_id=r.id AND o.master_id=${user.id}) OR (r.master_id IS NULL AND r.status IN ('Новая','Нужен специалист') AND trim(p.city)<>'' AND lower(trim(r.city))=lower(trim(p.city)))) ORDER BY r.created_at DESC LIMIT 100`
+        : await db`SELECT r.id,r.user_id,r.master_id,r.category,r.city,r.title,r.description,r.risk,r.status,r.photo_data AS photo,r.checklist,r.completion_note,r.created_at,r.updated_at,u.name AS master_name,u.email AS master_email,(SELECT COUNT(*)::integer FROM repair_offers o WHERE o.repair_id=r.id AND o.status='pending') AS offer_count FROM repairs r LEFT JOIN users u ON u.id=r.master_id WHERE r.user_id=${user.id} ORDER BY r.created_at DESC LIMIT 100`;
       return json(res, 200, { repairs });
+    }
+    if (action === 'offers') {
+      const id = String(body.id || '');
+      const repair = await db`SELECT r.id,r.user_id,r.master_id,r.city,r.status FROM repairs r WHERE r.id=${id}`;
+      if (!repair[0]) return json(res, 404, { error: 'Заявка не найдена.' });
+      const owner = repair[0].user_id === user.id;
+      if (!owner) {
+        if (user.role !== 'master') return json(res, 403, { error: 'Нет доступа к предложениям.' });
+        const allowed = await db`SELECT 1 FROM master_profiles p WHERE p.user_id=${user.id} AND ((${repair[0].user_id.startsWith('demo-')})=${user.id.startsWith('demo-')} AND p.city<>'' AND lower(trim(p.city))=lower(trim(${repair[0].city}))) OR ${repair[0].master_id}=${user.id} OR EXISTS (SELECT 1 FROM repair_offers o WHERE o.repair_id=${id} AND o.master_id=${user.id}))`;
+        if (!allowed.length) return json(res, 403, { error: 'Заявка доступна только мастерам города заказа.' });
+      }
+      const offers = owner
+        ? await db`SELECT o.id,o.repair_id,o.master_id,o.price,o.description,o.status,o.created_at,o.updated_at,u.name AS master_name,p.specialty,p.city,p.experience_years,COALESCE(v.rating,0) AS rating,COALESCE(v.review_count,0) AS review_count FROM repair_offers o JOIN users u ON u.id=o.master_id JOIN master_profiles p ON p.user_id=o.master_id LEFT JOIN (SELECT master_id,ROUND(AVG(rating)::numeric,1) AS rating,COUNT(*)::integer AS review_count FROM reviews GROUP BY master_id) v ON v.master_id=o.master_id WHERE o.repair_id=${id} ORDER BY CASE o.status WHEN 'pending' THEN 0 WHEN 'accepted' THEN 1 ELSE 2 END,o.created_at DESC`
+        : await db`SELECT o.id,o.repair_id,o.master_id,o.price,o.description,o.status,o.created_at,o.updated_at,u.name AS master_name,p.specialty,p.city,p.experience_years,COALESCE(v.rating,0) AS rating,COALESCE(v.review_count,0) AS review_count FROM repair_offers o JOIN users u ON u.id=o.master_id JOIN master_profiles p ON p.user_id=o.master_id LEFT JOIN (SELECT master_id,ROUND(AVG(rating)::numeric,1) AS rating,COUNT(*)::integer AS review_count FROM reviews GROUP BY master_id) v ON v.master_id=o.master_id WHERE o.repair_id=${id} AND o.master_id=${user.id}`;
+      return json(res, 200, { offers });
     }
     if (action === 'masterProfile') {
       const masterId = user.role === 'master' && !body.id ? user.id : String(body.id || '');
@@ -221,7 +267,9 @@ export default async function handler(req, res) {
       const city = String(body.city || '').trim().slice(0, 80);
       const about = String(body.about || '').trim().slice(0, 500);
       const years = Math.max(0, Math.min(60, Number.parseInt(body.experienceYears,10)||0));
+      if (!city) return json(res, 400, { error: 'Укажите город, в котором хотите видеть заявки.' });
       await db`INSERT INTO master_profiles (user_id,specialty,city,experience_years,about) VALUES (${user.id},${specialty},${city},${years},${about}) ON CONFLICT (user_id) DO UPDATE SET specialty=excluded.specialty,city=excluded.city,experience_years=excluded.experience_years,about=excluded.about`;
+      await db`UPDATE repair_offers o SET status='withdrawn',updated_at=now() FROM repairs r WHERE o.repair_id=r.id AND o.master_id=${user.id} AND o.status='pending' AND lower(trim(r.city))<>lower(trim(${city}))`;
       return json(res, 200, { ok: true });
     }
     if (action === 'create') {
@@ -239,14 +287,36 @@ export default async function handler(req, res) {
       await db`INSERT INTO repair_events (id,repair_id,user_id,event) VALUES (${randomUUID()},${id},${user.id},'Заявка создана')`;
       return json(res, 200, { repair: rows[0] });
     }
-    if (action === 'accept') {
-      if (user.role !== 'master') return json(res, 403, { error: 'Только мастер может принять заказ.' });
+    if (action === 'makeOffer') {
+      if (user.role !== 'master') return json(res, 403, { error: 'Предложение отправляет мастер.' });
+      const id = String(body.id || ''), price = Number(body.price), description = String(body.description || '').trim().slice(0, 500);
+      if (!Number.isInteger(price) || price < 100 || price > 10000000 || description.length < 10) return json(res, 400, { error: 'Укажите стоимость от 100 до 10 000 000 ₸ и описание от 10 символов.' });
+      const rows = await db`WITH available AS (SELECT r.id FROM repairs r JOIN master_profiles p ON p.user_id=${user.id} WHERE r.id=${id} AND r.master_id IS NULL AND r.status IN ('Новая','Нужен специалист') AND (r.user_id LIKE 'demo-%')=${user.id.startsWith('demo-')} AND trim(p.city)<>'' AND lower(trim(r.city))=lower(trim(p.city)) FOR UPDATE OF r) INSERT INTO repair_offers (id,repair_id,master_id,price,description,status) SELECT ${randomUUID()},available.id,${user.id},${price},${description},'pending' FROM available WHERE true ON CONFLICT (repair_id,master_id) DO UPDATE SET price=excluded.price,description=excluded.description,status='pending',updated_at=now() RETURNING id`;
+      if (!rows.length) return json(res, 403, { error: 'Предложение можно отправить только по открытой заявке вашего текущего города.' });
+      await db`INSERT INTO repair_events (id,repair_id,user_id,event) VALUES (${randomUUID()},${id},${user.id},'Мастер отправил предложение')`;
+      return json(res, 200, { ok: true });
+    }
+    if (action === 'withdrawOffer') {
+      if (user.role !== 'master') return json(res, 403, { error: 'Предложение отзывает мастер.' });
       const id = String(body.id || '');
-      const rows = user.id === 'demo-master'
-        ? await db`UPDATE repairs SET master_id=${user.id},status='В работе',updated_at=now() WHERE id=${id} AND user_id='demo-client' AND master_id IS NULL AND status IN ('Новая','Нужен специалист') RETURNING id`
-        : await db`UPDATE repairs SET master_id=${user.id},status='В работе',updated_at=now() WHERE id=${id} AND user_id<>'demo-client' AND master_id IS NULL AND status IN ('Новая','Нужен специалист') RETURNING id`;
-      if (!rows.length) return json(res, 409, { error: 'Заказ уже принят другим мастером.' });
-      await db`INSERT INTO repair_events (id,repair_id,user_id,event) VALUES (${randomUUID()},${id},${user.id},'Мастер принял заказ')`;
+      const rows = await db`UPDATE repair_offers o SET status='withdrawn',updated_at=now() FROM repairs r WHERE o.repair_id=r.id AND r.id=${id} AND o.master_id=${user.id} AND o.status='pending' AND r.master_id IS NULL RETURNING o.id`;
+      if (!rows.length) return json(res, 409, { error: 'Активное предложение не найдено.' });
+      await db`INSERT INTO repair_events (id,repair_id,user_id,event) VALUES (${randomUUID()},${id},${user.id},'Мастер отозвал предложение')`;
+      return json(res, 200, { ok: true });
+    }
+    if (action === 'decideOffer') {
+      if (user.role !== 'client') return json(res, 403, { error: 'Предложение выбирает заказчик.' });
+      const offerId = String(body.offerId || ''), decision = String(body.decision || '');
+      if (decision === 'reject') {
+        const rows = await db`UPDATE repair_offers o SET status='rejected',updated_at=now() FROM repairs r WHERE o.repair_id=r.id AND o.id=${offerId} AND r.user_id=${user.id} AND r.master_id IS NULL AND r.status IN ('Новая','Нужен специалист') AND o.status='pending' RETURNING r.id`;
+        if (!rows.length) return json(res, 409, { error: 'Предложение уже недоступно.' });
+        await db`INSERT INTO repair_events (id,repair_id,user_id,event) VALUES (${randomUUID()},${rows[0].id},${user.id},'Заказчик отклонил предложение')`;
+        return json(res, 200, { ok: true });
+      }
+      if (decision !== 'accept') return json(res, 400, { error: 'Неизвестное решение по предложению.' });
+      const rows = await db`WITH chosen AS (UPDATE repairs r SET master_id=o.master_id,status='В работе',updated_at=now() FROM repair_offers o JOIN master_profiles p ON p.user_id=o.master_id WHERE r.id=o.repair_id AND o.id=${offerId} AND r.user_id=${user.id} AND r.master_id IS NULL AND r.status IN ('Новая','Нужен специалист') AND o.status='pending' AND lower(trim(p.city))=lower(trim(r.city)) RETURNING r.id), updated_offers AS (UPDATE repair_offers SET status=CASE WHEN id=${offerId} THEN 'accepted' ELSE 'rejected' END,updated_at=now() WHERE repair_id IN (SELECT id FROM chosen) AND status='pending' RETURNING id) SELECT id FROM chosen`;
+      if (!rows.length) return json(res, 409, { error: 'Предложение уже недоступно или мастер изменил город.' });
+      await db`INSERT INTO repair_events (id,repair_id,user_id,event) VALUES (${randomUUID()},${rows[0].id},${user.id},'Заказчик принял предложение мастера')`;
       return json(res, 200, { ok: true });
     }
     if (action === 'submitWork') {
@@ -277,7 +347,9 @@ export default async function handler(req, res) {
     }
     if (action === 'events') {
       const id = String(body.id || '');
-      const events = await db`SELECT e.event,e.created_at FROM repair_events e JOIN repairs r ON r.id=e.repair_id WHERE e.repair_id=${id} AND (r.user_id=${user.id} OR r.master_id=${user.id}) ORDER BY e.created_at DESC`;
+      const allowed = await db`SELECT 1 FROM repairs r LEFT JOIN master_profiles p ON p.user_id=${user.id} WHERE r.id=${id} AND (r.user_id=${user.id} OR r.master_id=${user.id} OR EXISTS (SELECT 1 FROM repair_offers o WHERE o.repair_id=r.id AND o.master_id=${user.id}) OR (${user.role==='master'} AND (r.user_id LIKE 'demo-%')=${user.id.startsWith('demo-')} AND r.master_id IS NULL AND r.status IN ('Новая','Нужен специалист') AND lower(trim(p.city))=lower(trim(r.city))))`;
+      if (!allowed.length) return json(res, 403, { error: 'История заявки недоступна.' });
+      const events = await db`SELECT event,created_at FROM repair_events WHERE repair_id=${id} ORDER BY created_at DESC`;
       return json(res, 200, { events });
     }
     if (action === 'delete') {
@@ -292,11 +364,9 @@ export default async function handler(req, res) {
       return json(res, 200, { ok: true });
     }
     if (action === 'resetDemo') {
-      if (user.id !== 'demo-client') return json(res, 403, { error: 'Недоступно.' });
-      await db`DELETE FROM reviews WHERE repair_id='demo-repair'`;
-      await db`DELETE FROM repair_events WHERE repair_id='demo-repair'`;
-      await db`UPDATE repairs SET master_id=NULL,status='Новая',completion_note=NULL,updated_at=now() WHERE id='demo-repair' AND user_id='demo-client'`;
-      await db`INSERT INTO repair_events (id,repair_id,user_id,event) VALUES (${randomUUID()},'demo-repair','demo-client','Демонстрация сброшена')`;
+      if (!user.id.startsWith('demo-') || process.env.ENABLE_DEMO_ACCOUNTS !== 'true' || !process.env.DEMO_ACCOUNT_PASSWORD) return json(res, 403, { error: 'Недоступно.' });
+      await db`DELETE FROM repairs WHERE user_id LIKE 'demo-%'`;
+      await seedDemoData(db, true);
       return json(res, 200, { ok: true });
     }
     return json(res, 404, { error: 'Неизвестная операция.' });
