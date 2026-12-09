@@ -7,11 +7,9 @@ const app = express()
 const port = Number(process.env.PORT || 3001)
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 8 * 1024 * 1024 } })
 app.set('trust proxy', 1)
-const ai = () => new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-  // A short retry gives temporary Gemini capacity spikes a chance to clear.
-  httpOptions: { retryOptions: { attempts: 2 } },
-})
+// Let the SDK parse Gemini's error response so the server logs keep the
+// actionable API message (custom fetch retries only surfaced "Bad Request").
+const ai = () => new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY })
 const model = () => process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite'
 const fallbackModel = () => process.env.GEMINI_FALLBACK_MODEL || 'gemini-3.1-flash-lite'
 app.use(express.json({ limit: '200kb' }))
@@ -113,7 +111,8 @@ app.post('/api/analyze', rateLimit(8, 60 * 1000), upload.single('image'), async 
         { text: `Look at the household problem photo. User description: ${String(req.body.description || '').slice(0, 1200) || 'none'}. Tools the user owns: ${ownedTools.join(', ') || 'none listed'}. Return a concise, practical answer in ${responseLanguage} using the requested JSON schema. Use the requested language for every user-visible field, including titles, categories, summaries, tools, safety reasons, step titles, details and tips. For every step, set tools to only tools from the repair-level tools list that are genuinely needed for that step; return an empty list when no specific tool is needed. Prefer suitable tools the user already owns when safe; do not suggest an unsafe or unsuitable substitute. List the tools actually needed for this repair. Be conservative: do not claim a cause you cannot clearly see. Choose risk=high for gas or fuel leaks or odors, carbon monoxide alarms, fire or smoke, sparks, exposed/live wiring, damaged electrical outlets, structural instability, significant active flooding or water near electricity, sewage backup, high pressure/hot water systems, hazardous materials such as asbestos, fall risks, or any immediate injury risk. For high risk, do not provide DIY repair steps: return an empty steps list, explain the risk, and provide only safe immediate actions in summary. For suspected gas, tell the user to leave the area without using switches, appliances, flames or a phone inside, then contact local emergency services or the gas utility from outside. For carbon monoxide alarms, tell the user to leave for fresh air and contact emergency services from outside. For risk=medium, recommend inspection or a professional and include only safe non-invasive checks. Only choose low risk for simple, low-voltage household tasks. Keep all instructions beginner-safe. Never tell the user to touch live wiring, bypass a safety mechanism, enter floodwater, or force a stuck valve. If uncertain, choose medium or high.` },
         { inlineData: { mimeType: req.file.mimetype, data: req.file.buffer.toString('base64') } },
       ] }],
-      config: { responseMimeType: 'application/json', responseSchema: schema, temperature: 0.2 },
+      // Gemini 3.5 Flash-Lite rejects custom sampling temperatures.
+      config: { responseMimeType: 'application/json', responseSchema: schema },
     })
     const text = response.text
     if (!text) throw new Error('The model returned no text')
@@ -133,11 +132,12 @@ app.post('/api/ask', rateLimit(20, 60 * 1000), async (req, res) => {
   try {
     const response = await generateContent({
       contents: `Answer the homeowner's question in concise ${responseLanguage}. Keep the answer beginner-safe and specific to this diagnosis: ${JSON.stringify({ title: diagnosis.title, category: diagnosis.category, risk: diagnosis.risk, summary: diagnosis.summary, steps: diagnosis.steps }).slice(0, 4500)}. If risk is high, do not offer repair instructions; reinforce the professional handoff. If the issue may be a gas leak or carbon monoxide alarm, prioritize leaving for a safe area and contacting local emergency services from outside; never suggest switching appliances on or off, using flames, or trying a repair. If the question indicates immediate danger, tell them to move away and contact local emergency services. Question: ${question}`,
-      config: { temperature: 0.2 },
+      // Keep the model's default sampling settings for Gemini 3.x compatibility.
+      config: {},
     })
     res.json({ answer: response.text || 'I could not form a safe answer. Please contact a professional.' })
   } catch (error) {
-    console.error('Gemini question error:', error.message)
+    console.error('Gemini question error:', error?.status || error?.code || 'unknown', error?.message || error)
     res.status(502).json({ error: explainGeminiError(error, req.body?.language) })
   }
 })
