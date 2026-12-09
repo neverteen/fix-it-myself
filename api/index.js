@@ -1,4 +1,5 @@
 import { neon } from '@neondatabase/serverless';
+import nodemailer from 'nodemailer';
 import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
 
 const json = (res, status, body) => res.status(status).json(body);
@@ -57,27 +58,20 @@ async function currentUser(db, req) {
   return rows[0] || null;
 }
 
-const emailConfigured = () => Boolean((process.env.BREVO_API_KEY || process.env.RESEND_API_KEY) && process.env.EMAIL_FROM && (process.env.PUBLIC_APP_URL || process.env.VERCEL_PROJECT_PRODUCTION_URL));
+const emailConfigured = () => Boolean(process.env.SMTP_LOGIN && process.env.SMTP_KEY && process.env.EMAIL_FROM && (process.env.PUBLIC_APP_URL || process.env.VERCEL_PROJECT_PRODUCTION_URL));
 async function sendEmail(to, subject, url, label) {
   const text = `${label}: ${url}\n\nЕсли вы не запрашивали это письмо, просто проигнорируйте его.`;
-  let response;
-  if (process.env.BREVO_API_KEY) {
-    const raw = process.env.EMAIL_FROM.trim();
-    const match = raw.match(/^(.*?)\s*<([^<>]+)>$/);
-    const sender = match ? { name: match[1].trim() || 'ДомСервис', email: match[2].trim() } : { name: 'ДомСервис', email: raw };
-    response = await fetch('https://api.brevo.com/v3/smtp/email', {
-      method: 'POST',
-      headers: { 'api-key': process.env.BREVO_API_KEY, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ sender, to: [{ email: to }], subject, textContent: text }),
-    });
-  } else {
-    response = await fetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ from: process.env.EMAIL_FROM, to: [to], subject, text }),
-    });
-  }
-  if (!response.ok) throw new Error(`Email provider returned ${response.status}`);
+  const port = Number(process.env.SMTP_PORT || 587);
+  const transport = nodemailer.createTransport({
+    host: process.env.SMTP_HOST || 'smtp-relay.brevo.com',
+    port,
+    secure: port === 465,
+    auth: { user: process.env.SMTP_LOGIN, pass: process.env.SMTP_KEY },
+    connectionTimeout: 10000,
+    greetingTimeout: 10000,
+    socketTimeout: 15000,
+  });
+  await transport.sendMail({ from: process.env.EMAIL_FROM, to, subject, text });
 }
 async function issueEmailToken(db, user, purpose) {
   const token = randomBytes(32).toString('hex');
