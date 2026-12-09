@@ -1,7 +1,11 @@
 import { registerRootComponent } from 'expo';
 import { Platform, StyleSheet, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
-import App from './App';
+import AppV2 from './AppV2';
+import LegacyApp from './App';
+
+// Keep the existing Render demo usable until the Vercel database is connected.
+const App = (process.env.EXPO_PUBLIC_API_URL || '').includes('onrender.com') ? LegacyApp : AppV2;
 
 function Root() {
   return <View dataSet={Platform.OS === 'web' ? { webShell: 'true' } : undefined} style={Platform.OS === 'web' ? styles.webShell : styles.nativeRoot}>
