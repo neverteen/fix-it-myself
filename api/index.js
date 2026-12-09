@@ -78,9 +78,9 @@ function passwordMatches(password, stored) {
   const b = scryptSync(password, salt, 64);
   return a.length === b.length && timingSafeEqual(a, b);
 }
-async function session(db, userId) {
+async function session(db, userId, days = 30) {
   const token = randomBytes(32).toString('hex');
-  await db`INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (${hash(token)}, ${userId}, now() + interval '30 days')`;
+  await db`INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (${hash(token)}, ${userId}, now() + ${days} * interval '1 day')`;
   return token;
 }
 async function currentUser(db, req) {
@@ -93,6 +93,8 @@ async function currentUser(db, req) {
 const missingEmailSettings = () => ['SMTP_LOGIN', 'SMTP_KEY', 'EMAIL_FROM'].filter(name => !String(process.env[name] || '').trim());
 const emailConfigured = () => missingEmailSettings().length === 0;
 const emailSetupError = () => `Подтверждение почты не настроено: ${missingEmailSettings().join(', ')}. Добавьте переменные для Production в Vercel и выполните Redeploy.`;
+const demoQuickLoginEnabled = () => process.env.ENABLE_DEMO_ACCOUNTS === 'true' && process.env.DEMO_QUICK_LOGIN_ENABLED === 'true' && Boolean(process.env.DEMO_ACCOUNT_PASSWORD?.length >= 16);
+const demoAccountIds = new Set(['demo-client', 'demo-client-astana', 'demo-master', 'demo-master-2', 'demo-master-astana', 'demo-master-almaty']);
 const emailDeliveryError = error => error?.responseCode === 525
   ? 'Brevo заблокировал IP сервера. Разрешите SMTP-запросы в Brevo: Settings → Security → Authorized IPs, затем повторите отправку письма.'
   : 'Письмо не отправлено. Проверьте настройки SMTP и повторите попытку.';
@@ -141,6 +143,18 @@ export default async function handler(req, res) {
     await ensureSchema(db);
     const action = String(req.query.action || '');
     const body = req.body || {};
+    if (action === 'demoStatus') return json(res, 200, { enabled: demoQuickLoginEnabled() });
+    if (action === 'demoLogin') {
+      if (!demoQuickLoginEnabled()) return json(res, 404, { error: 'Быстрый вход в демоаккаунты выключен.' });
+      const account = String(body.account || '');
+      if (!demoAccountIds.has(account)) return json(res, 400, { error: 'Неизвестный демоаккаунт.' });
+      const rows = await db`SELECT id,name,email,role,email_verified FROM users WHERE id=${account} AND email_verified=true LIMIT 1`;
+      if (!rows.length) return json(res, 404, { error: 'Демоаккаунт ещё не подготовлен.' });
+      const token = await session(db, rows[0].id, 1);
+      await db`DELETE FROM sessions WHERE user_id=${rows[0].id} AND expires_at<now()`;
+      await db`DELETE FROM sessions WHERE user_id=${rows[0].id} AND expires_at<=now()+interval '2 days' AND token_hash NOT IN (SELECT token_hash FROM sessions WHERE user_id=${rows[0].id} AND expires_at<=now()+interval '2 days' ORDER BY expires_at DESC LIMIT 50)`;
+      return json(res, 200, { token, user: rows[0] });
+    }
     if (action === 'register') {
       if (!emailConfigured()) return json(res, 503, { error: emailSetupError() });
       const email = String(body.email || '').trim().toLowerCase();
