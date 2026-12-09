@@ -1,6 +1,7 @@
 {
   "name": "Fix It Myself",
   "short_name": "Fix It",
+  "description": "Заявки на домашний ремонт, история и инструменты в одном месте.",
   "lang": "ru",
   "start_url": "/",
   "scope": "/",
