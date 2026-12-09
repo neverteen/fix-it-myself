@@ -61,6 +61,9 @@ async function currentUser(db, req) {
 const missingEmailSettings = () => ['SMTP_LOGIN', 'SMTP_KEY', 'EMAIL_FROM'].filter(name => !String(process.env[name] || '').trim());
 const emailConfigured = () => missingEmailSettings().length === 0;
 const emailSetupError = () => `Подтверждение почты не настроено: ${missingEmailSettings().join(', ')}. Добавьте переменные для Production в Vercel и выполните Redeploy.`;
+const emailDeliveryError = error => error?.responseCode === 525
+  ? 'Brevo заблокировал IP сервера. Разрешите SMTP-запросы в Brevo: Settings → Security → Authorized IPs, затем повторите отправку письма.'
+  : 'Письмо не отправлено. Проверьте настройки SMTP и повторите попытку.';
 async function sendEmail(to, subject, url, label) {
   const text = `${label}: ${url}\n\nЕсли вы не запрашивали это письмо, просто проигнорируйте его.`;
   const port = Number(process.env.SMTP_PORT || 587);
@@ -118,7 +121,7 @@ export default async function handler(req, res) {
       catch (error) { if (error.code === '23505') return json(res, 409, { error: 'Эта почта уже зарегистрирована.' }); throw error; }
       if (role === 'master') await db`INSERT INTO master_profiles (user_id) VALUES (${id})`;
       try { await issueEmailToken(db, { id, email }, 'verify'); }
-      catch (error) { console.error('Verification email failed', error); return json(res, 503, { error: 'Аккаунт создан, но письмо не отправлено. Повторите отправку на экране входа.' }); }
+      catch (error) { console.error('Verification email failed', error); return json(res, 503, { error: `Аккаунт создан, но ${emailDeliveryError(error)} На экране входа запросите письмо повторно.` }); }
       return json(res, 200, { pendingVerification: true, email });
     }
     if (action === 'login') {
@@ -133,7 +136,10 @@ export default async function handler(req, res) {
       if (!emailConfigured()) return json(res, 503, { error: emailSetupError() });
       const email = String(body.email || '').trim().toLowerCase();
       const rows = await db`SELECT id,email FROM users WHERE email=${email} AND email_verified=false LIMIT 1`;
-      if (rows[0] && emailConfigured()) await issueEmailToken(db, rows[0], 'verify');
+      if (rows[0]) {
+        try { await issueEmailToken(db, rows[0], 'verify'); }
+        catch (error) { console.error('Verification resend failed', error); return json(res, 503, { error: emailDeliveryError(error) }); }
+      }
       return json(res, 200, { message: 'Если аккаунт ожидает подтверждения, письмо отправлено.' });
     }
     if (action === 'verifyEmail') {
@@ -148,7 +154,10 @@ export default async function handler(req, res) {
       if (!emailConfigured()) return json(res, 503, { error: 'Восстановление пароля ещё не настроено администратором.' });
       const email = String(body.email || '').trim().toLowerCase();
       const rows = await db`SELECT id,email FROM users WHERE email=${email} AND email_verified=true AND id NOT LIKE 'demo-%' LIMIT 1`;
-      if (rows[0] && emailConfigured()) await issueEmailToken(db, rows[0], 'reset');
+      if (rows[0]) {
+        try { await issueEmailToken(db, rows[0], 'reset'); }
+        catch (error) { console.error('Password reset email failed', error); return json(res, 503, { error: emailDeliveryError(error) }); }
+      }
       return json(res, 200, { message: 'Если аккаунт существует, письмо для смены пароля отправлено.' });
     }
     if (action === 'resetPassword') {
