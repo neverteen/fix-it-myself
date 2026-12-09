@@ -1,0 +1,11 @@
+<svg preserveAspectRatio="none" overflow="visible" style="display: block;" width="80" height="80" viewBox="0 0 80 80" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g id="Shutter button" clip-path="url(#clip0_0_13)">
+<circle id="Shutter ring" cx="40" cy="40" r="37.5" fill="white" stroke-width="5" stroke="#FF7A1A"/>
+<circle id="Shutter" cx="40" cy="40" r="31" fill="#FF7A1A"/>
+</g>
+<defs>
+<clipPath id="clip0_0_13">
+<rect width="80" height="80" fill="white"/>
+</clipPath>
+</defs>
+</svg>

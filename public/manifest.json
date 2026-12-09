@@ -1,0 +1,11 @@
+{
+  "name": "Fix It Myself",
+  "short_name": "Fix It",
+  "lang": "ru",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "theme_color": "#f7f8fa",
+  "background_color": "#f7f8fa"
+}

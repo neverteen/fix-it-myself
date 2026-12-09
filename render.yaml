@@ -1,0 +1,32 @@
+services:
+  - type: web
+    name: fix-it-myself-api
+    runtime: node
+    plan: free
+    buildCommand: npm ci
+    startCommand: npm run server
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash-lite
+      - key: GEMINI_FALLBACK_MODEL
+        value: gemini-3.1-flash-lite
+      - key: WEB_APP_ORIGINS
+        value: https://fix-it-myself-web.onrender.com
+
+  - type: web
+    name: fix-it-myself-web
+    runtime: static
+    buildCommand: npm ci && npx expo export --platform web
+    staticPublishPath: ./dist
+    envVars:
+      - key: EXPO_PUBLIC_API_URL
+        value: https://fix-it-myself-api.onrender.com
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html

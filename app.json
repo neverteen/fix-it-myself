@@ -1,0 +1,54 @@
+{
+  "expo": {
+    "name": "Fix It Myself",
+    "slug": "fix-it-myself",
+    "version": "1.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "web": {
+      "bundler": "metro",
+      "output": "single",
+      "name": "Fix It Myself",
+      "shortName": "Fix It",
+      "lang": "ru",
+      "display": "standalone",
+      "startUrl": "/",
+      "themeColor": "#f7f8fa",
+      "backgroundColor": "#f7f8fa"
+    },
+    "newArchEnabled": true,
+    "plugins": [
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Allow Fix It Myself to photograph household problems.",
+          "microphonePermission": false,
+          "recordAudioAndroid": false
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow Fix It Myself to choose a photo of a household problem.",
+          "cameraPermission": "Allow Fix It Myself to take a photo of a household problem.",
+          "microphonePermission": false
+        }
+      ],
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Allow Fix It Myself to use your location to find nearby repair professionals."
+        }
+      ]
+    ],
+    "android": {
+      "package": "com.fixitmyself.mobile",
+      "adaptiveIcon": {
+        "backgroundColor": "#fff0e4"
+      }
+    },
+    "ios": {
+      "bundleIdentifier": "com.fixitmyself.mobile"
+    }
+  }
+}
