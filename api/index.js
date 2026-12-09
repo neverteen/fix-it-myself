@@ -57,12 +57,26 @@ async function currentUser(db, req) {
   return rows[0] || null;
 }
 
+const emailConfigured = () => Boolean((process.env.BREVO_API_KEY || process.env.RESEND_API_KEY) && process.env.EMAIL_FROM && (process.env.PUBLIC_APP_URL || process.env.VERCEL_PROJECT_PRODUCTION_URL));
 async function sendEmail(to, subject, url, label) {
-  const response = await fetch('https://api.resend.com/emails', {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ from: process.env.EMAIL_FROM, to: [to], subject, text: `${label}: ${url}\n\nЕсли вы не запрашивали это письмо, просто проигнорируйте его.` }),
-  });
+  const text = `${label}: ${url}\n\nЕсли вы не запрашивали это письмо, просто проигнорируйте его.`;
+  let response;
+  if (process.env.BREVO_API_KEY) {
+    const raw = process.env.EMAIL_FROM.trim();
+    const match = raw.match(/^(.*?)\s*<([^<>]+)>$/);
+    const sender = match ? { name: match[1].trim() || 'ДомСервис', email: match[2].trim() } : { name: 'ДомСервис', email: raw };
+    response = await fetch('https://api.brevo.com/v3/smtp/email', {
+      method: 'POST',
+      headers: { 'api-key': process.env.BREVO_API_KEY, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sender, to: [{ email: to }], subject, textContent: text }),
+    });
+  } else {
+    response = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ from: process.env.EMAIL_FROM, to: [to], subject, text }),
+    });
+  }
   if (!response.ok) throw new Error(`Email provider returned ${response.status}`);
 }
 async function issueEmailToken(db, user, purpose) {
@@ -97,7 +111,7 @@ export default async function handler(req, res) {
     const action = String(req.query.action || '');
     const body = req.body || {};
     if (action === 'register') {
-      if (!process.env.RESEND_API_KEY || !process.env.EMAIL_FROM || !(process.env.PUBLIC_APP_URL || process.env.VERCEL_PROJECT_PRODUCTION_URL)) return json(res, 503, { error: 'Подтверждение почты ещё не настроено администратором.' });
+      if (!emailConfigured()) return json(res, 503, { error: 'Подтверждение почты ещё не настроено администратором.' });
       const email = String(body.email || '').trim().toLowerCase();
       const name = String(body.name || '').trim().slice(0, 60);
       const password = String(body.password || '');
@@ -122,7 +136,7 @@ export default async function handler(req, res) {
     if (action === 'resendVerification') {
       const email = String(body.email || '').trim().toLowerCase();
       const rows = await db`SELECT id,email FROM users WHERE email=${email} AND email_verified=false LIMIT 1`;
-      if (rows[0] && process.env.RESEND_API_KEY && process.env.EMAIL_FROM && (process.env.PUBLIC_APP_URL || process.env.VERCEL_PROJECT_PRODUCTION_URL)) await issueEmailToken(db, rows[0], 'verify');
+      if (rows[0] && emailConfigured()) await issueEmailToken(db, rows[0], 'verify');
       return json(res, 200, { message: 'Если аккаунт ожидает подтверждения, письмо отправлено.' });
     }
     if (action === 'verifyEmail') {
@@ -134,10 +148,10 @@ export default async function handler(req, res) {
       return json(res, 200, { ok: true });
     }
     if (action === 'requestReset') {
-      if (!process.env.RESEND_API_KEY || !process.env.EMAIL_FROM || !(process.env.PUBLIC_APP_URL || process.env.VERCEL_PROJECT_PRODUCTION_URL)) return json(res, 503, { error: 'Восстановление пароля ещё не настроено администратором.' });
+      if (!emailConfigured()) return json(res, 503, { error: 'Восстановление пароля ещё не настроено администратором.' });
       const email = String(body.email || '').trim().toLowerCase();
       const rows = await db`SELECT id,email FROM users WHERE email=${email} AND email_verified=true AND id NOT LIKE 'demo-%' LIMIT 1`;
-      if (rows[0] && process.env.RESEND_API_KEY && process.env.EMAIL_FROM && (process.env.PUBLIC_APP_URL || process.env.VERCEL_PROJECT_PRODUCTION_URL)) await issueEmailToken(db, rows[0], 'reset');
+      if (rows[0] && emailConfigured()) await issueEmailToken(db, rows[0], 'reset');
       return json(res, 200, { message: 'Если аккаунт существует, письмо для смены пароля отправлено.' });
     }
     if (action === 'resetPassword') {
