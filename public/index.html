@@ -10,8 +10,19 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <link rel="manifest" href="/manifest.json" />
     <title>%WEB_TITLE%</title>
+    <style>
+      * { box-sizing: border-box; }
+      html, body, #root { width: 100%; height: 100%; min-height: 100%; margin: 0; }
+      body { overflow: hidden; background: #edf0f4; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; -webkit-font-smoothing: antialiased; }
+      #root { display: flex; flex-direction: column; min-height: 100vh; min-height: 100dvh; }
+      button { cursor: pointer; -webkit-tap-highlight-color: transparent; }
+      @media (min-width: 520px) {
+        #root { align-items: center; justify-content: center; padding: 20px; }
+        [data-web-shell="true"] { height: min(900px, calc(100dvh - 40px)); border-radius: 28px; box-shadow: 0 18px 60px rgba(31, 42, 68, .16); }
+      }
+    </style>
   </head>
-  <body style="margin:0">
+  <body>
     <div id="root"></div>
   </body>
 </html>
