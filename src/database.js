@@ -1,4 +1,5 @@
 import * as SQLite from 'expo-sqlite';
+import { removeDemoRepairs, removeSeededToolSelection } from './repairSeeds';
 
 const DB_NAME = 'fix-it-myself.db';
 let databasePromise;
@@ -88,7 +89,29 @@ export async function initializeAppDatabase({ legacy, storageKeys, defaults }) {
       await db.runAsync('INSERT INTO app_state (key, value) VALUES (?, ?)', 'migration_v1_done', 'true');
     });
   }
-  return loadAppDatabaseState();
+  const cleanupMarker = await db.getFirstAsync('SELECT value FROM app_state WHERE key = ?', 'migration_v2_seed_cleanup_done');
+  if (!cleanupMarker) {
+    const repairState = await db.getFirstAsync('SELECT value FROM app_state WHERE key = ?', storageKeys.repairs);
+    const toolState = await db.getFirstAsync('SELECT value FROM app_state WHERE key = ?', storageKeys.tools);
+    const shoppingState = await db.getFirstAsync('SELECT value FROM app_state WHERE key = ?', storageKeys.shopping);
+    const repairs = removeDemoRepairs(parseJSON(repairState?.value, []));
+    const { tools, shopping } = removeSeededToolSelection(
+      parseJSON(toolState?.value, null), parseJSON(shoppingState?.value, null),
+    );
+    await db.withTransactionAsync(async () => {
+      for (const id of ['tap', 'chair', 'socket']) await db.runAsync('DELETE FROM repairs WHERE id = ?', id);
+      await db.runAsync(
+        'INSERT INTO app_state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
+        storageKeys.repairs, JSON.stringify(repairs),
+      );
+      if (tools != null) await db.runAsync('UPDATE app_state SET value = ? WHERE key = ?', JSON.stringify(tools), storageKeys.tools);
+      if (shopping != null) await db.runAsync('UPDATE app_state SET value = ? WHERE key = ?', JSON.stringify(shopping), storageKeys.shopping);
+      await db.runAsync('INSERT INTO app_state (key, value) VALUES (?, ?)', 'migration_v2_seed_cleanup_done', 'true');
+    });
+  }
+  const state = await loadAppDatabaseState();
+  state[storageKeys.repairs] = state.repairs;
+  return state;
 }
 
 export async function loadAppDatabaseState() {
@@ -111,7 +134,7 @@ export async function loadAppDatabaseState() {
 export async function saveAppDatabaseState({ storageKeys, repairs, tools, shopping, profile, dark, notifications, language, onboarded }) {
   const db = await database();
   const values = [
-    [storageKeys.tools, tools], [storageKeys.shopping, shopping], [storageKeys.profile, profile],
+    [storageKeys.repairs, repairs], [storageKeys.tools, tools], [storageKeys.shopping, shopping], [storageKeys.profile, profile],
     [storageKeys.dark, dark], [storageKeys.notifications, notifications], [storageKeys.language, language],
     [storageKeys.onboarded, onboarded],
   ];

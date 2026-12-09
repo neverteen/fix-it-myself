@@ -40,3 +40,7 @@ The Blueprint allows web requests only from the configured app URL and limits AI
 ## Profile and tools
 
 The profile is stored locally on the phone. It is not an online account and does not sync across devices. The Tools screen has three views: **My toolbox** contains tools marked as owned, **Catalog** contains the available starter set and lets you add a custom tool, and **To buy** is a separate list you can maintain from the catalog. Adding an item to To buy does not mark it as owned. When a repair photo is analyzed, the app sends the names of owned tools to the API so Gemini can prefer suitable tools the user already has.
+
+## Where app data is stored
+
+This demo does not have a shared cloud database or real sign-in yet. The iOS app stores repair records, profile fields, tool selections, settings, and onboarding state in SQLite on that device. The web app stores those fields in browser storage and repair photo files in IndexedDB. Data does not sync between the web app, Expo Go, or different devices. The API server forwards the current photo and question to Gemini for a response; it does not save them. On a first launch, repair history and the personal toolbox start empty; the built-in tool catalog remains available to choose from.

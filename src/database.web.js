@@ -1,5 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { restoreWebRepairPhoto, webPhotoReference } from './webPhotoStore';
+import { deleteWebRepairPhoto, restoreWebRepairPhoto, webPhotoReference } from './webPhotoStore';
+import { isDemoRepair, removeDemoRepairs, removeSeededToolSelection } from './repairSeeds';
 
 const WEB_STATE_KEY = 'fix-it-myself-web-state-v1';
 
@@ -32,7 +33,19 @@ async function restoreRepairs(repairs) {
 export async function initializeAppDatabase({ legacy, storageKeys, defaults }) {
   const existing = parseJSON(await AsyncStorage.getItem(WEB_STATE_KEY), null);
   if (existing && typeof existing === 'object') {
-    return { ...existing, [storageKeys.repairs]: await restoreRepairs(existing[storageKeys.repairs]) };
+    const storedRepairs = Array.isArray(existing[storageKeys.repairs]) ? existing[storageKeys.repairs] : [];
+    const repairs = removeDemoRepairs(storedRepairs);
+    const { tools, shopping } = removeSeededToolSelection(
+      existing[storageKeys.tools], existing[storageKeys.shopping],
+    );
+    const next = { ...existing, [storageKeys.repairs]: repairs, [storageKeys.tools]: tools, [storageKeys.shopping]: shopping };
+    if (repairs.length !== storedRepairs.length) {
+      await Promise.all(storedRepairs.filter(isDemoRepair).map(repair => deleteWebRepairPhoto(repair.image).catch(() => {})));
+    }
+    if (repairs.length !== storedRepairs.length || tools !== existing[storageKeys.tools] || shopping !== existing[storageKeys.shopping]) {
+      await persistWebState(next, storageKeys.repairs);
+    }
+    return { ...next, [storageKeys.repairs]: await restoreRepairs(repairs) };
   }
 
   const state = {};
@@ -40,7 +53,10 @@ export async function initializeAppDatabase({ legacy, storageKeys, defaults }) {
     const fallback = key === storageKeys.repairs ? defaults.repairs : null;
     state[key] = readLegacy(legacy, key, fallback);
   }
-  if (!Array.isArray(state[storageKeys.repairs])) state[storageKeys.repairs] = defaults.repairs || [];
+  state[storageKeys.repairs] = removeDemoRepairs(state[storageKeys.repairs] || defaults.repairs || []);
+  const cleanSelection = removeSeededToolSelection(state[storageKeys.tools], state[storageKeys.shopping]);
+  state[storageKeys.tools] = cleanSelection.tools;
+  state[storageKeys.shopping] = cleanSelection.shopping;
   await persistWebState(state, storageKeys.repairs);
   return { ...state, [storageKeys.repairs]: await restoreRepairs(state[storageKeys.repairs]) };
 }
