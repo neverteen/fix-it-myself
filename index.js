@@ -1,7 +1,7 @@
 import { registerRootComponent } from 'expo';
 import { Platform, StyleSheet, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
-import AppV2 from './AppV2';
+import AppV2 from './AppV3';
 import LegacyApp from './App';
 
 // Keep the existing Render demo usable until the Vercel database is connected.

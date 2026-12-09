@@ -1,15 +1,15 @@
 {
   "expo": {
-    "name": "Fix It Myself",
-    "slug": "fix-it-myself",
+    "name": "ДомСервис",
+    "slug": "domservice",
     "version": "1.1.0",
     "orientation": "portrait",
     "userInterfaceStyle": "automatic",
     "web": {
       "bundler": "metro",
       "output": "single",
-      "name": "Fix It Myself",
-      "shortName": "Fix It",
+      "name": "ДомСервис",
+      "shortName": "ДомСервис",
       "lang": "ru",
       "display": "standalone",
       "startUrl": "/",
@@ -21,7 +21,7 @@
       [
         "expo-camera",
         {
-          "cameraPermission": "Allow Fix It Myself to photograph household problems.",
+          "cameraPermission": "Разрешить ДомСервис сфотографировать проблему дома.",
           "microphonePermission": false,
           "recordAudioAndroid": false
         }
@@ -29,26 +29,26 @@
       [
         "expo-image-picker",
         {
-          "photosPermission": "Allow Fix It Myself to choose a photo of a household problem.",
-          "cameraPermission": "Allow Fix It Myself to take a photo of a household problem.",
+          "photosPermission": "Разрешить ДомСервис выбрать фото проблемы дома.",
+          "cameraPermission": "Разрешить ДомСервис сделать фото проблемы дома.",
           "microphonePermission": false
         }
       ],
       [
         "expo-location",
         {
-          "locationWhenInUsePermission": "Allow Fix It Myself to use your location to find nearby repair professionals."
+          "locationWhenInUsePermission": "Разрешить ДомСервис использовать местоположение для поиска заказов рядом."
         }
       ]
     ],
     "android": {
-      "package": "com.fixitmyself.mobile",
+      "package": "com.domservice.mobile",
       "adaptiveIcon": {
         "backgroundColor": "#fff0e4"
       }
     },
     "ios": {
-      "bundleIdentifier": "com.fixitmyself.mobile"
+      "bundleIdentifier": "com.domservice.mobile"
     }
   }
 }

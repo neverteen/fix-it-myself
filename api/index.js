@@ -9,11 +9,28 @@ let schemaReady;
 async function ensureSchema(db) {
   if (!schemaReady) schemaReady = (async () => {
     await db`CREATE TABLE IF NOT EXISTS users (id text PRIMARY KEY, email text UNIQUE NOT NULL, name text NOT NULL, password_hash text NOT NULL, created_at timestamptz NOT NULL DEFAULT now())`;
+    await db`ALTER TABLE users ADD COLUMN IF NOT EXISTS role text NOT NULL DEFAULT 'client'`;
+    await db`ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified boolean NOT NULL DEFAULT true`;
     await db`CREATE TABLE IF NOT EXISTS sessions (token_hash text PRIMARY KEY, user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires_at timestamptz NOT NULL)`;
     await db`CREATE TABLE IF NOT EXISTS repairs (id text PRIMARY KEY, user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE, category text NOT NULL, title text NOT NULL, description text NOT NULL, risk text NOT NULL, status text NOT NULL, photo_data text, checklist jsonb NOT NULL DEFAULT '[]', created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now())`;
+    await db`ALTER TABLE repairs ADD COLUMN IF NOT EXISTS master_id text REFERENCES users(id) ON DELETE SET NULL`;
+    await db`ALTER TABLE repairs ADD COLUMN IF NOT EXISTS completion_note text`;
+    await db`ALTER TABLE repairs ADD COLUMN IF NOT EXISTS city text NOT NULL DEFAULT ''`;
+    await db`CREATE TABLE IF NOT EXISTS auth_tokens (token_hash text PRIMARY KEY, user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE, purpose text NOT NULL, expires_at timestamptz NOT NULL, created_at timestamptz NOT NULL DEFAULT now())`;
+    await db`CREATE TABLE IF NOT EXISTS master_profiles (user_id text PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, specialty text NOT NULL DEFAULT 'Другое', city text NOT NULL DEFAULT '', experience_years integer NOT NULL DEFAULT 0, about text NOT NULL DEFAULT '')`;
+    await db`CREATE TABLE IF NOT EXISTS reviews (repair_id text PRIMARY KEY REFERENCES repairs(id) ON DELETE CASCADE, master_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE, client_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE, rating integer NOT NULL CHECK (rating BETWEEN 1 AND 5), comment text NOT NULL DEFAULT '', created_at timestamptz NOT NULL DEFAULT now())`;
     await db`CREATE TABLE IF NOT EXISTS repair_events (id text PRIMARY KEY, repair_id text NOT NULL REFERENCES repairs(id) ON DELETE CASCADE, user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE, event text NOT NULL, created_at timestamptz NOT NULL DEFAULT now())`;
     await db`CREATE TABLE IF NOT EXISTS user_tools (user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE, name text NOT NULL, PRIMARY KEY(user_id,name))`;
     await db`CREATE INDEX IF NOT EXISTS repairs_user_date ON repairs(user_id, created_at DESC)`;
+    if (process.env.ENABLE_DEMO_ACCOUNTS === 'true') {
+      const clientId = 'demo-client', masterId = 'demo-master';
+      await db`INSERT INTO users (id,email,name,password_hash,role,email_verified) VALUES (${clientId},'client.demo@domservice.example','Анна (демо)',${passwordHash('DemoClient2026!')},'client',true) ON CONFLICT (id) DO NOTHING`;
+      await db`INSERT INTO users (id,email,name,password_hash,role,email_verified) VALUES (${masterId},'master.demo@domservice.example','Алексей (демо)',${passwordHash('DemoMaster2026!')},'master',true) ON CONFLICT (id) DO NOTHING`;
+      await db`INSERT INTO master_profiles (user_id,specialty,city,experience_years,about) VALUES (${masterId},'Сантехника','Кызылорда',7,'Ремонт смесителей, труб и сантехники. Работаю аккуратно, заранее согласовываю стоимость.') ON CONFLICT (user_id) DO NOTHING`;
+      await db`INSERT INTO repairs (id,user_id,category,city,title,description,risk,status,checklist) VALUES ('demo-repair',${clientId},'Сантехника','Кызылорда','Протекает кран на кухне','После закрытия крана вода продолжает капать. Нужна помощь мастера.','low','Новая','[]'::jsonb) ON CONFLICT (id) DO NOTHING`;
+      await db`INSERT INTO repairs (id,user_id,master_id,category,city,title,description,risk,status,completion_note,checklist) VALUES ('demo-repair-done',${clientId},${masterId},'Мебель','Кызылорда','Шатается стул','Нужно закрепить ножку стула.','low','Завершена','Укрепил соединение и проверил устойчивость.','[]'::jsonb) ON CONFLICT (id) DO NOTHING`;
+      await db`INSERT INTO reviews (repair_id,master_id,client_id,rating,comment) VALUES ('demo-repair-done',${masterId},${clientId},5,'Приехал вовремя, всё аккуратно исправил.') ON CONFLICT (repair_id) DO NOTHING`;
+    }
   })().catch(error => { schemaReady = null; throw error; });
   await schemaReady;
 }
@@ -36,8 +53,26 @@ async function session(db, userId) {
 async function currentUser(db, req) {
   const token = String(req.headers.authorization || '').replace(/^Bearer /i, '');
   if (!/^[a-f0-9]{64}$/.test(token)) return null;
-  const rows = await db`SELECT u.id, u.name, u.email FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=${hash(token)} AND s.expires_at>now() LIMIT 1`;
+  const rows = await db`SELECT u.id, u.name, u.email, u.role, u.email_verified FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=${hash(token)} AND s.expires_at>now() LIMIT 1`;
   return rows[0] || null;
+}
+
+async function sendEmail(to, subject, url, label) {
+  const response = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ from: process.env.EMAIL_FROM, to: [to], subject, text: `${label}: ${url}\n\nЕсли вы не запрашивали это письмо, просто проигнорируйте его.` }),
+  });
+  if (!response.ok) throw new Error(`Email provider returned ${response.status}`);
+}
+async function issueEmailToken(db, user, purpose) {
+  const token = randomBytes(32).toString('hex');
+  const appUrl = process.env.PUBLIC_APP_URL || (process.env.VERCEL_PROJECT_PRODUCTION_URL ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}` : '');
+  const url = new URL(appUrl);
+  url.searchParams.set(purpose === 'verify' ? 'verify' : 'reset', token);
+  await db`DELETE FROM auth_tokens WHERE user_id=${user.id} AND purpose=${purpose}`;
+  await db`INSERT INTO auth_tokens (token_hash,user_id,purpose,expires_at) VALUES (${hash(token)},${user.id},${purpose},now() + interval '30 minutes')`;
+  await sendEmail(user.email, purpose === 'verify' ? 'Подтвердите почту — ДомСервис' : 'Смена пароля — ДомСервис', url.toString(), purpose === 'verify' ? 'Подтвердить почту' : 'Установить новый пароль');
 }
 
 const templates = {
@@ -62,25 +97,72 @@ export default async function handler(req, res) {
     const action = String(req.query.action || '');
     const body = req.body || {};
     if (action === 'register') {
+      if (!process.env.RESEND_API_KEY || !process.env.EMAIL_FROM || !(process.env.PUBLIC_APP_URL || process.env.VERCEL_PROJECT_PRODUCTION_URL)) return json(res, 503, { error: 'Подтверждение почты ещё не настроено администратором.' });
       const email = String(body.email || '').trim().toLowerCase();
       const name = String(body.name || '').trim().slice(0, 60);
       const password = String(body.password || '');
+      const role = body.role === 'master' ? 'master' : 'client';
       if (!/^\S+@\S+\.\S+$/.test(email) || !name || password.length < 8) return json(res, 400, { error: 'Введите имя, почту и пароль от 8 символов.' });
       const id = randomUUID();
-      try { await db`INSERT INTO users (id,email,name,password_hash) VALUES (${id},${email},${name},${passwordHash(password)})`; }
+      try { await db`INSERT INTO users (id,email,name,password_hash,role,email_verified) VALUES (${id},${email},${name},${passwordHash(password)},${role},false)`; }
       catch (error) { if (error.code === '23505') return json(res, 409, { error: 'Эта почта уже зарегистрирована.' }); throw error; }
-      return json(res, 200, { token: await session(db, id), user: { id, name, email } });
+      if (role === 'master') await db`INSERT INTO master_profiles (user_id) VALUES (${id})`;
+      try { await issueEmailToken(db, { id, email }, 'verify'); }
+      catch (error) { console.error('Verification email failed', error); return json(res, 503, { error: 'Аккаунт создан, но письмо не отправлено. Повторите отправку на экране входа.' }); }
+      return json(res, 200, { pendingVerification: true, email });
     }
     if (action === 'login') {
       const email = String(body.email || '').trim().toLowerCase();
       const rows = await db`SELECT id,name,email,password_hash FROM users WHERE email=${email} LIMIT 1`;
       if (!rows[0] || !passwordMatches(String(body.password || ''), rows[0].password_hash)) return json(res, 401, { error: 'Неверная почта или пароль.' });
-      const { id, name } = rows[0];
-      return json(res, 200, { token: await session(db, id), user: { id, name, email } });
+      const full = await db`SELECT id,name,email,role,email_verified FROM users WHERE id=${rows[0].id}`;
+      if (!full[0].email_verified) return json(res, 403, { error: 'Подтвердите почту по ссылке из письма.', pendingVerification: true });
+      return json(res, 200, { token: await session(db, full[0].id), user: full[0] });
+    }
+    if (action === 'resendVerification') {
+      const email = String(body.email || '').trim().toLowerCase();
+      const rows = await db`SELECT id,email FROM users WHERE email=${email} AND email_verified=false LIMIT 1`;
+      if (rows[0] && process.env.RESEND_API_KEY && process.env.EMAIL_FROM && (process.env.PUBLIC_APP_URL || process.env.VERCEL_PROJECT_PRODUCTION_URL)) await issueEmailToken(db, rows[0], 'verify');
+      return json(res, 200, { message: 'Если аккаунт ожидает подтверждения, письмо отправлено.' });
+    }
+    if (action === 'verifyEmail') {
+      const token = String(body.token || '');
+      if (!/^[a-f0-9]{64}$/.test(token)) return json(res, 400, { error: 'Неверная ссылка подтверждения.' });
+      const rows = await db`DELETE FROM auth_tokens WHERE token_hash=${hash(token)} AND purpose='verify' AND expires_at>now() RETURNING user_id`;
+      if (!rows[0]) return json(res, 400, { error: 'Ссылка истекла. Запросите новое письмо.' });
+      await db`UPDATE users SET email_verified=true WHERE id=${rows[0].user_id}`;
+      return json(res, 200, { ok: true });
+    }
+    if (action === 'requestReset') {
+      if (!process.env.RESEND_API_KEY || !process.env.EMAIL_FROM || !(process.env.PUBLIC_APP_URL || process.env.VERCEL_PROJECT_PRODUCTION_URL)) return json(res, 503, { error: 'Восстановление пароля ещё не настроено администратором.' });
+      const email = String(body.email || '').trim().toLowerCase();
+      const rows = await db`SELECT id,email FROM users WHERE email=${email} AND email_verified=true AND id NOT LIKE 'demo-%' LIMIT 1`;
+      if (rows[0] && process.env.RESEND_API_KEY && process.env.EMAIL_FROM && (process.env.PUBLIC_APP_URL || process.env.VERCEL_PROJECT_PRODUCTION_URL)) await issueEmailToken(db, rows[0], 'reset');
+      return json(res, 200, { message: 'Если аккаунт существует, письмо для смены пароля отправлено.' });
+    }
+    if (action === 'resetPassword') {
+      const resetToken = String(body.token || ''), newPassword = String(body.password || '');
+      if (!/^[a-f0-9]{64}$/.test(resetToken) || newPassword.length < 8) return json(res, 400, { error: 'Неверная ссылка или короткий пароль.' });
+      const rows = await db`DELETE FROM auth_tokens WHERE token_hash=${hash(resetToken)} AND purpose='reset' AND expires_at>now() RETURNING user_id`;
+      if (!rows[0]) return json(res, 400, { error: 'Ссылка истекла. Запросите новую.' });
+      await db`UPDATE users SET password_hash=${passwordHash(newPassword)} WHERE id=${rows[0].user_id}`;
+      await db`DELETE FROM sessions WHERE user_id=${rows[0].user_id}`;
+      return json(res, 200, { ok: true });
     }
     const user = await currentUser(db, req);
     if (!user) return json(res, 401, { error: 'Войдите в аккаунт ещё раз.' });
     if (action === 'me') return json(res, 200, { user });
+    if (action === 'changePassword') {
+      if (user.id.startsWith('demo-')) return json(res, 403, { error: 'Пароль демоаккаунта менять нельзя.' });
+      const oldPassword = String(body.oldPassword || ''), newPassword = String(body.newPassword || '');
+      const rows = await db`SELECT password_hash FROM users WHERE id=${user.id}`;
+      if (!passwordMatches(oldPassword, rows[0]?.password_hash)) return json(res, 401, { error: 'Текущий пароль неверный.' });
+      if (newPassword.length < 8) return json(res, 400, { error: 'Новый пароль должен быть не короче 8 символов.' });
+      await db`UPDATE users SET password_hash=${passwordHash(newPassword)} WHERE id=${user.id}`;
+      const currentToken = String(req.headers.authorization || '').replace(/^Bearer /i, '');
+      await db`DELETE FROM sessions WHERE user_id=${user.id} AND token_hash<>${hash(currentToken)}`;
+      return json(res, 200, { ok: true });
+    }
     if (action === 'logout') {
       const token = String(req.headers.authorization || '').replace(/^Bearer /i, '');
       await db`DELETE FROM sessions WHERE token_hash=${hash(token)} AND user_id=${user.id}`;
@@ -99,42 +181,102 @@ export default async function handler(req, res) {
       return json(res, 200, { selected: !existing.length });
     }
     if (action === 'list') {
-      const repairs = await db`SELECT id,category,title,description,risk,status,photo_data AS photo,checklist,created_at,updated_at FROM repairs WHERE user_id=${user.id} ORDER BY created_at DESC LIMIT 100`;
+      const repairs = user.id === 'demo-master'
+        ? await db`SELECT r.id,r.user_id,r.master_id,r.category,r.city,r.title,r.description,r.risk,r.status,r.photo_data AS photo,r.checklist,r.completion_note,r.created_at,r.updated_at,u.name AS client_name,CASE WHEN r.master_id=${user.id} THEN u.email ELSE NULL END AS client_email FROM repairs r JOIN users u ON u.id=r.user_id WHERE r.user_id='demo-client' ORDER BY r.created_at DESC LIMIT 100`
+        : user.role === 'master'
+        ? await db`SELECT r.id,r.user_id,r.master_id,r.category,r.city,r.title,r.description,r.risk,r.status,r.photo_data AS photo,r.checklist,r.completion_note,r.created_at,r.updated_at,u.name AS client_name,CASE WHEN r.master_id=${user.id} THEN u.email ELSE NULL END AS client_email FROM repairs r JOIN users u ON u.id=r.user_id LEFT JOIN master_profiles p ON p.user_id=${user.id} WHERE (r.master_id=${user.id} OR (r.master_id IS NULL AND r.status IN ('Новая','Нужен специалист') AND (p.city='' OR lower(r.city)=lower(p.city)))) AND r.user_id<>'demo-client' ORDER BY r.created_at DESC LIMIT 100`
+        : await db`SELECT r.id,r.user_id,r.master_id,r.category,r.city,r.title,r.description,r.risk,r.status,r.photo_data AS photo,r.checklist,r.completion_note,r.created_at,r.updated_at,u.name AS master_name,u.email AS master_email FROM repairs r LEFT JOIN users u ON u.id=r.master_id WHERE r.user_id=${user.id} ORDER BY r.created_at DESC LIMIT 100`;
       return json(res, 200, { repairs });
     }
+    if (action === 'masterProfile') {
+      const masterId = user.role === 'master' && !body.id ? user.id : String(body.id || '');
+      const rows = await db`SELECT u.id,u.name,p.specialty,p.city,p.experience_years,p.about,COALESCE(ROUND(AVG(v.rating)::numeric,1),0) AS rating,COUNT(v.rating)::integer AS review_count FROM users u JOIN master_profiles p ON p.user_id=u.id LEFT JOIN reviews v ON v.master_id=u.id WHERE u.id=${masterId} AND u.role='master' GROUP BY u.id,u.name,p.specialty,p.city,p.experience_years,p.about`;
+      if (!rows[0]) return json(res, 404, { error: 'Мастер не найден.' });
+      const reviews = await db`SELECT v.repair_id,v.rating,v.comment,v.created_at,u.name AS client_name FROM reviews v JOIN users u ON u.id=v.client_id WHERE v.master_id=${masterId} ORDER BY v.created_at DESC LIMIT 20`;
+      return json(res, 200, { profile: rows[0], reviews });
+    }
+    if (action === 'saveMasterProfile') {
+      if (user.role !== 'master') return json(res, 403, { error: 'Только мастер может заполнить профиль.' });
+      const specialty = templates[body.specialty] ? body.specialty : 'Другое';
+      const city = String(body.city || '').trim().slice(0, 80);
+      const about = String(body.about || '').trim().slice(0, 500);
+      const years = Math.max(0, Math.min(60, Number.parseInt(body.experienceYears,10)||0));
+      await db`INSERT INTO master_profiles (user_id,specialty,city,experience_years,about) VALUES (${user.id},${specialty},${city},${years},${about}) ON CONFLICT (user_id) DO UPDATE SET specialty=excluded.specialty,city=excluded.city,experience_years=excluded.experience_years,about=excluded.about`;
+      return json(res, 200, { ok: true });
+    }
     if (action === 'create') {
+      if (user.role !== 'client') return json(res, 403, { error: 'Заявки создаёт заказчик.' });
       const category = templates[body.category] ? body.category : 'Другое';
       const title = String(body.title || '').trim().slice(0, 100);
       const description = String(body.description || '').trim().slice(0, 1500);
+      const city = String(body.city || '').trim().slice(0, 80);
       const photo = typeof body.photo === 'string' && /^data:image\/(jpeg|png|webp);base64,/.test(body.photo) && body.photo.length <= 900000 ? body.photo : null;
-      if (!title || !description) return json(res, 400, { error: 'Укажите название и описание проблемы.' });
+      if (!title || !description || !city) return json(res, 400, { error: 'Укажите название, город и описание проблемы.' });
       if (body.photo && !photo) return json(res, 413, { error: 'Фото слишком большое. Выберите другое изображение.' });
       const { risk, checklist } = guidance(category, description, Boolean(body.urgent));
       const id = randomUUID(), status = risk === 'high' ? 'Нужен специалист' : 'Новая';
-      const rows = await db`INSERT INTO repairs (id,user_id,category,title,description,risk,status,photo_data,checklist) VALUES (${id},${user.id},${category},${title},${description},${risk},${status},${photo},${JSON.stringify(checklist)}::jsonb) RETURNING id,category,title,description,risk,status,photo_data AS photo,checklist,created_at,updated_at`;
+      const rows = await db`INSERT INTO repairs (id,user_id,category,city,title,description,risk,status,photo_data,checklist) VALUES (${id},${user.id},${category},${city},${title},${description},${risk},${status},${photo},${JSON.stringify(checklist)}::jsonb) RETURNING id,user_id,master_id,category,city,title,description,risk,status,photo_data AS photo,checklist,created_at,updated_at`;
       await db`INSERT INTO repair_events (id,repair_id,user_id,event) VALUES (${randomUUID()},${id},${user.id},'Заявка создана')`;
       return json(res, 200, { repair: rows[0] });
     }
-    if (action === 'update') {
-      const id = String(body.id || ''), status = String(body.status || '');
-      if (!['Новая','В работе','Нужен специалист','Завершена'].includes(status)) return json(res, 400, { error: 'Неверный статус.' });
-      const rows = await db`UPDATE repairs SET status=${status},updated_at=now() WHERE id=${id} AND user_id=${user.id} RETURNING id`;
-      if (!rows.length) return json(res, 404, { error: 'Заявка не найдена.' });
-      await db`INSERT INTO repair_events (id,repair_id,user_id,event) VALUES (${randomUUID()},${id},${user.id},${status})`;
+    if (action === 'accept') {
+      if (user.role !== 'master') return json(res, 403, { error: 'Только мастер может принять заказ.' });
+      const id = String(body.id || '');
+      const rows = user.id === 'demo-master'
+        ? await db`UPDATE repairs SET master_id=${user.id},status='В работе',updated_at=now() WHERE id=${id} AND user_id='demo-client' AND master_id IS NULL AND status IN ('Новая','Нужен специалист') RETURNING id`
+        : await db`UPDATE repairs SET master_id=${user.id},status='В работе',updated_at=now() WHERE id=${id} AND user_id<>'demo-client' AND master_id IS NULL AND status IN ('Новая','Нужен специалист') RETURNING id`;
+      if (!rows.length) return json(res, 409, { error: 'Заказ уже принят другим мастером.' });
+      await db`INSERT INTO repair_events (id,repair_id,user_id,event) VALUES (${randomUUID()},${id},${user.id},'Мастер принял заказ')`;
+      return json(res, 200, { ok: true });
+    }
+    if (action === 'submitWork') {
+      if (user.role !== 'master') return json(res, 403, { error: 'Только мастер может завершить работу.' });
+      const id = String(body.id || ''), note = String(body.note || '').trim().slice(0, 500);
+      if (!note) return json(res, 400, { error: 'Опишите выполненную работу.' });
+      const rows = await db`UPDATE repairs SET status='На проверке',completion_note=${note},updated_at=now() WHERE id=${id} AND master_id=${user.id} AND status='В работе' RETURNING id`;
+      if (!rows.length) return json(res, 409, { error: 'Нельзя завершить этот заказ.' });
+      await db`INSERT INTO repair_events (id,repair_id,user_id,event) VALUES (${randomUUID()},${id},${user.id},'Мастер отправил результат')`;
+      return json(res, 200, { ok: true });
+    }
+    if (action === 'confirmWork') {
+      if (user.role !== 'client') return json(res, 403, { error: 'Работу подтверждает заказчик.' });
+      const id = String(body.id || '');
+      const rows = await db`UPDATE repairs SET status='Завершена',updated_at=now() WHERE id=${id} AND user_id=${user.id} AND status='На проверке' RETURNING id`;
+      if (!rows.length) return json(res, 409, { error: 'Работа ещё не отправлена на проверку.' });
+      await db`INSERT INTO repair_events (id,repair_id,user_id,event) VALUES (${randomUUID()},${id},${user.id},'Заказчик подтвердил работу')`;
+      return json(res, 200, { ok: true });
+    }
+    if (action === 'review') {
+      if (user.role !== 'client') return json(res, 403, { error: 'Оценку оставляет заказчик.' });
+      const id = String(body.id || ''), rating = Number(body.rating), comment = String(body.comment || '').trim().slice(0, 500);
+      if (!Number.isInteger(rating) || rating < 1 || rating > 5) return json(res, 400, { error: 'Выберите оценку от 1 до 5.' });
+      const rows = await db`SELECT master_id FROM repairs WHERE id=${id} AND user_id=${user.id} AND status='Завершена'`;
+      if (!rows[0]?.master_id) return json(res, 403, { error: 'Оценить можно только завершённый заказ.' });
+      await db`INSERT INTO reviews (repair_id,master_id,client_id,rating,comment) VALUES (${id},${rows[0].master_id},${user.id},${rating},${comment}) ON CONFLICT (repair_id) DO UPDATE SET rating=excluded.rating,comment=excluded.comment,created_at=now()`;
       return json(res, 200, { ok: true });
     }
     if (action === 'events') {
       const id = String(body.id || '');
-      const events = await db`SELECT e.event,e.created_at FROM repair_events e JOIN repairs r ON r.id=e.repair_id WHERE e.repair_id=${id} AND r.user_id=${user.id} ORDER BY e.created_at DESC`;
+      const events = await db`SELECT e.event,e.created_at FROM repair_events e JOIN repairs r ON r.id=e.repair_id WHERE e.repair_id=${id} AND (r.user_id=${user.id} OR r.master_id=${user.id}) ORDER BY e.created_at DESC`;
       return json(res, 200, { events });
     }
     if (action === 'delete') {
       const id = String(body.id || '');
-      const rows = await db`DELETE FROM repairs WHERE id=${id} AND user_id=${user.id} RETURNING id`;
+      const rows = await db`DELETE FROM repairs WHERE id=${id} AND user_id=${user.id} AND master_id IS NULL RETURNING id`;
       return json(res, rows.length ? 200 : 404, rows.length ? { ok: true } : { error: 'Заявка не найдена.' });
     }
     if (action === 'deleteAccount') {
+      if (user.id.startsWith('demo-')) return json(res, 403, { error: 'Демоаккаунт удалить нельзя.' });
+      if (user.role === 'master') await db`UPDATE repairs SET master_id=NULL,status='Новая',completion_note=NULL,updated_at=now() WHERE master_id=${user.id} AND status IN ('В работе','На проверке')`;
       await db`DELETE FROM users WHERE id=${user.id}`;
+      return json(res, 200, { ok: true });
+    }
+    if (action === 'resetDemo') {
+      if (user.id !== 'demo-client') return json(res, 403, { error: 'Недоступно.' });
+      await db`DELETE FROM reviews WHERE repair_id='demo-repair'`;
+      await db`DELETE FROM repair_events WHERE repair_id='demo-repair'`;
+      await db`UPDATE repairs SET master_id=NULL,status='Новая',completion_note=NULL,updated_at=now() WHERE id='demo-repair' AND user_id='demo-client'`;
+      await db`INSERT INTO repair_events (id,repair_id,user_id,event) VALUES (${randomUUID()},'demo-repair','demo-client','Демонстрация сброшена')`;
       return json(res, 200, { ok: true });
     }
     return json(res, 404, { error: 'Неизвестная операция.' });
