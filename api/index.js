@@ -58,7 +58,9 @@ async function currentUser(db, req) {
   return rows[0] || null;
 }
 
-const emailConfigured = () => Boolean(process.env.SMTP_LOGIN && process.env.SMTP_KEY && process.env.EMAIL_FROM && (process.env.PUBLIC_APP_URL || process.env.VERCEL_PROJECT_PRODUCTION_URL));
+const missingEmailSettings = () => ['SMTP_LOGIN', 'SMTP_KEY', 'EMAIL_FROM'].filter(name => !String(process.env[name] || '').trim());
+const emailConfigured = () => missingEmailSettings().length === 0;
+const emailSetupError = () => `Подтверждение почты не настроено: ${missingEmailSettings().join(', ')}. Добавьте переменные для Production в Vercel и выполните Redeploy.`;
 async function sendEmail(to, subject, url, label) {
   const text = `${label}: ${url}\n\nЕсли вы не запрашивали это письмо, просто проигнорируйте его.`;
   const port = Number(process.env.SMTP_PORT || 587);
@@ -75,7 +77,7 @@ async function sendEmail(to, subject, url, label) {
 }
 async function issueEmailToken(db, user, purpose) {
   const token = randomBytes(32).toString('hex');
-  const appUrl = process.env.PUBLIC_APP_URL || (process.env.VERCEL_PROJECT_PRODUCTION_URL ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}` : '');
+  const appUrl = process.env.PUBLIC_APP_URL || `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL || 'fix-it-myself.vercel.app'}`;
   const url = new URL(appUrl);
   url.searchParams.set(purpose === 'verify' ? 'verify' : 'reset', token);
   await db`DELETE FROM auth_tokens WHERE user_id=${user.id} AND purpose=${purpose}`;
@@ -105,7 +107,7 @@ export default async function handler(req, res) {
     const action = String(req.query.action || '');
     const body = req.body || {};
     if (action === 'register') {
-      if (!emailConfigured()) return json(res, 503, { error: 'Подтверждение почты ещё не настроено администратором.' });
+      if (!emailConfigured()) return json(res, 503, { error: emailSetupError() });
       const email = String(body.email || '').trim().toLowerCase();
       const name = String(body.name || '').trim().slice(0, 60);
       const password = String(body.password || '');
@@ -128,6 +130,7 @@ export default async function handler(req, res) {
       return json(res, 200, { token: await session(db, full[0].id), user: full[0] });
     }
     if (action === 'resendVerification') {
+      if (!emailConfigured()) return json(res, 503, { error: emailSetupError() });
       const email = String(body.email || '').trim().toLowerCase();
       const rows = await db`SELECT id,email FROM users WHERE email=${email} AND email_verified=false LIMIT 1`;
       if (rows[0] && emailConfigured()) await issueEmailToken(db, rows[0], 'verify');
