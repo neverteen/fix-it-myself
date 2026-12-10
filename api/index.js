@@ -22,8 +22,10 @@ async function ensureSchema(db) {
     await db`CREATE TABLE IF NOT EXISTS reviews (repair_id text PRIMARY KEY REFERENCES repairs(id) ON DELETE CASCADE, master_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE, client_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE, rating integer NOT NULL CHECK (rating BETWEEN 1 AND 5), comment text NOT NULL DEFAULT '', created_at timestamptz NOT NULL DEFAULT now())`;
     await db`CREATE TABLE IF NOT EXISTS repair_events (id text PRIMARY KEY, repair_id text NOT NULL REFERENCES repairs(id) ON DELETE CASCADE, user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE, event text NOT NULL, created_at timestamptz NOT NULL DEFAULT now())`;
     await db`CREATE TABLE IF NOT EXISTS repair_offers (id text PRIMARY KEY, repair_id text NOT NULL REFERENCES repairs(id) ON DELETE CASCADE, master_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE, price integer NOT NULL CHECK (price BETWEEN 100 AND 10000000), description text NOT NULL, status text NOT NULL DEFAULT 'pending', created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(), UNIQUE(repair_id, master_id))`;
+    await db`CREATE TABLE IF NOT EXISTS repair_messages (id text PRIMARY KEY, repair_id text NOT NULL REFERENCES repairs(id) ON DELETE CASCADE, master_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE, sender_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE, body text NOT NULL CHECK (char_length(body) BETWEEN 1 AND 2000), created_at timestamptz NOT NULL DEFAULT now())`;
     await db`CREATE TABLE IF NOT EXISTS user_tools (user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE, name text NOT NULL, PRIMARY KEY(user_id,name))`;
     await db`CREATE INDEX IF NOT EXISTS repairs_user_date ON repairs(user_id, created_at DESC)`;
+    await db`CREATE INDEX IF NOT EXISTS repair_messages_thread_date ON repair_messages(repair_id, master_id, created_at DESC)`;
     if (process.env.ENABLE_DEMO_ACCOUNTS === 'true' && process.env.DEMO_ACCOUNT_PASSWORD?.length >= 16) await seedDemoData(db);
   })().catch(error => { schemaReady = null; throw error; });
   await schemaReady;
@@ -61,6 +63,8 @@ async function seedDemoData(db, resetProfiles = false) {
   await db`INSERT INTO repair_offers (id,repair_id,master_id,price,description,status) VALUES ('demo-offer-1','demo-repair','demo-master',9000,'Проверю картридж и соединения, заменю неисправную деталь. Материалы обсудим отдельно.','pending') ON CONFLICT (repair_id,master_id) DO NOTHING`;
   await db`INSERT INTO repair_offers (id,repair_id,master_id,price,description,status) VALUES ('demo-offer-2','demo-repair','demo-master-2',12000,'Приеду сегодня, диагностирую смеситель и устраню протечку.','pending') ON CONFLICT (repair_id,master_id) DO NOTHING`;
   await db`INSERT INTO repair_offers (id,repair_id,master_id,price,description,status) VALUES ('demo-offer-astana','demo-astana-repair','demo-master-astana',15000,'Проверю линию и розетку, объясню причину и согласую ремонт перед началом.','pending') ON CONFLICT (repair_id,master_id) DO NOTHING`;
+  await db`INSERT INTO repair_messages (id,repair_id,master_id,sender_id,body) VALUES ('demo-message-1','demo-repair','demo-master','demo-master','Здравствуйте! Могу осмотреть кран и уточнить стоимость деталей на месте.') ON CONFLICT (id) DO NOTHING`;
+  await db`INSERT INTO repair_messages (id,repair_id,master_id,sender_id,body) VALUES ('demo-message-2','demo-repair','demo-master','demo-client','Здравствуйте! Вода капает постоянно. Когда сможете приехать?') ON CONFLICT (id) DO NOTHING`;
   await db`INSERT INTO repair_events (id,repair_id,user_id,event) VALUES ('demo-event-created','demo-repair','demo-client','Заявка создана') ON CONFLICT (id) DO NOTHING`;
   await db`INSERT INTO repair_events (id,repair_id,user_id,event) VALUES ('demo-event-offer-1','demo-repair','demo-master','Мастер отправил предложение') ON CONFLICT (id) DO NOTHING`;
   await db`INSERT INTO repair_events (id,repair_id,user_id,event) VALUES ('demo-event-offer-2','demo-repair','demo-master-2','Мастер отправил предложение') ON CONFLICT (id) DO NOTHING`;
@@ -97,6 +101,8 @@ const demoQuickLoginEnabled = () => process.env.ENABLE_DEMO_ACCOUNTS === 'true' 
 const demoAccountIds = new Set(['demo-client', 'demo-client-astana', 'demo-master', 'demo-master-2', 'demo-master-astana', 'demo-master-almaty']);
 const emailDeliveryError = error => error?.responseCode === 525
   ? 'Brevo заблокировал IP сервера. Разрешите SMTP-запросы в Brevo: Settings → Security → Authorized IPs, затем повторите отправку письма.'
+  : /PUBLIC_APP_URL/.test(error?.message || '')
+    ? 'Укажите новый адрес сайта в PUBLIC_APP_URL для Production в Vercel и выполните Redeploy.'
   : 'Письмо не отправлено. Проверьте настройки SMTP и повторите попытку.';
 async function sendEmail(to, subject, url, label) {
   const text = `${label}: ${url}\n\nЕсли вы не запрашивали это письмо, просто проигнорируйте его.`;
@@ -114,8 +120,10 @@ async function sendEmail(to, subject, url, label) {
 }
 async function issueEmailToken(db, user, purpose) {
   const token = randomBytes(32).toString('hex');
-  const appUrl = process.env.PUBLIC_APP_URL || `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL || 'fix-it-myself.vercel.app'}`;
+  const appUrl = process.env.PUBLIC_APP_URL || (process.env.VERCEL_PROJECT_PRODUCTION_URL && `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`);
+  if (!appUrl) throw new Error('PUBLIC_APP_URL is missing');
   const url = new URL(appUrl);
+  if (url.protocol !== 'https:' && url.hostname !== 'localhost') throw new Error('PUBLIC_APP_URL must use HTTPS');
   url.searchParams.set(purpose === 'verify' ? 'verify' : 'reset', token);
   await db`DELETE FROM auth_tokens WHERE user_id=${user.id} AND purpose=${purpose}`;
   await db`INSERT INTO auth_tokens (token_hash,user_id,purpose,expires_at) VALUES (${hash(token)},${user.id},${purpose},now() + interval '30 minutes')`;
@@ -268,6 +276,24 @@ export default async function handler(req, res) {
         : await db`SELECT o.id,o.repair_id,o.master_id,o.price,o.description,o.status,o.created_at,o.updated_at,u.name AS master_name,p.specialty,p.city,p.experience_years,COALESCE(v.rating,0) AS rating,COALESCE(v.review_count,0) AS review_count FROM repair_offers o JOIN users u ON u.id=o.master_id JOIN master_profiles p ON p.user_id=o.master_id LEFT JOIN (SELECT master_id,ROUND(AVG(rating)::numeric,1) AS rating,COUNT(*)::integer AS review_count FROM reviews GROUP BY master_id) v ON v.master_id=o.master_id WHERE o.repair_id=${id} AND o.master_id=${user.id}`;
       return json(res, 200, { offers });
     }
+    if (action === 'messages' || action === 'sendMessage') {
+      const id = String(body.id || '');
+      const masterId = user.role === 'master' ? user.id : String(body.masterId || '');
+      const thread = await db`SELECT r.id,r.user_id,r.master_id,r.status,u.name AS client_name,m.name AS master_name,o.status AS offer_status FROM repairs r JOIN users u ON u.id=r.user_id JOIN users m ON m.id=${masterId} AND m.role='master' LEFT JOIN repair_offers o ON o.repair_id=r.id AND o.master_id=m.id WHERE r.id=${id} AND (r.master_id=m.id OR o.id IS NOT NULL) AND (r.user_id=${user.id} OR m.id=${user.id}) LIMIT 1`;
+      if (!thread.length) return json(res, 403, { error: 'Этот чат вам недоступен.' });
+      const item = thread[0];
+      const canSend = item.master_id === masterId || (!item.master_id && ['Новая', 'Нужен специалист'].includes(item.status) && item.offer_status === 'pending');
+      if (action === 'messages') {
+        const messages = await db`SELECT msg.id,msg.sender_id,msg.body,msg.created_at FROM repair_messages msg WHERE msg.repair_id=${id} AND msg.master_id=${masterId} ORDER BY msg.created_at ASC,msg.id ASC LIMIT 200`;
+        return json(res, 200, { messages, canSend, clientName: item.client_name, masterName: item.master_name });
+      }
+      const message = String(body.message || '').trim();
+      if (!message || message.length > 2000) return json(res, 400, { error: 'Сообщение должно содержать от 1 до 2000 символов.' });
+      if (!canSend) return json(res, 409, { error: 'Предложение уже закрыто. Переписка доступна только для чтения.' });
+      const sent = await db`INSERT INTO repair_messages (id,repair_id,master_id,sender_id,body) SELECT ${randomUUID()},r.id,${masterId},${user.id},${message} FROM repairs r LEFT JOIN repair_offers o ON o.repair_id=r.id AND o.master_id=${masterId} WHERE r.id=${id} AND (r.user_id=${user.id} OR ${masterId}=${user.id}) AND (r.master_id=${masterId} OR (r.master_id IS NULL AND r.status IN ('Новая','Нужен специалист') AND o.status='pending')) RETURNING id,sender_id,body,created_at`;
+      if (!sent.length) return json(res, 409, { error: 'Статус заявки изменился. Обновите чат.' });
+      return json(res, 200, { message: sent[0] });
+    }
     if (action === 'masterProfile') {
       const masterId = user.role === 'master' && !body.id ? user.id : String(body.id || '');
       const rows = await db`SELECT u.id,u.name,p.specialty,p.city,p.experience_years,p.about,COALESCE(ROUND(AVG(v.rating)::numeric,1),0) AS rating,COUNT(v.rating)::integer AS review_count FROM users u JOIN master_profiles p ON p.user_id=u.id LEFT JOIN reviews v ON v.master_id=u.id WHERE u.id=${masterId} AND u.role='master' GROUP BY u.id,u.name,p.specialty,p.city,p.experience_years,p.about`;
@@ -385,7 +411,8 @@ export default async function handler(req, res) {
     }
     return json(res, 404, { error: 'Неизвестная операция.' });
   } catch (error) {
-    console.error('API error', error);
-    return json(res, 500, { error: 'Ошибка сервера. Попробуйте ещё раз.' });
+    const errorId = randomUUID().slice(0, 8);
+    console.error('API error', { errorId, action: req.query.action, code: error?.code, message: error?.message, stack: error?.stack });
+    return json(res, 500, { error: `Ошибка сервера. Код: ${errorId}. Сообщите этот код для проверки логов.`, errorId });
   }
 }
