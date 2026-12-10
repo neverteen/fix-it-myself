@@ -268,7 +268,25 @@ export default async function handler(req, res) {
       const owner = repair[0].user_id === user.id;
       if (!owner) {
         if (user.role !== 'master') return json(res, 403, { error: 'Нет доступа к предложениям.' });
-        const allowed = await db`SELECT 1 FROM master_profiles p WHERE p.user_id=${user.id} AND ((${repair[0].user_id.startsWith('demo-')})=${user.id.startsWith('demo-')} AND p.city<>'' AND lower(trim(p.city))=lower(trim(${repair[0].city}))) OR ${repair[0].master_id}=${user.id} OR EXISTS (SELECT 1 FROM repair_offers o WHERE o.repair_id=${id} AND o.master_id=${user.id}))`;
+        const allowed = await db`
+          SELECT 1
+          FROM repairs r
+          LEFT JOIN master_profiles p ON p.user_id = ${user.id}
+          WHERE r.id = ${id}
+            AND (r.user_id LIKE 'demo-%') = ${user.id.startsWith('demo-')}
+            AND (
+              r.master_id = ${user.id}
+              OR EXISTS (
+                SELECT 1 FROM repair_offers o
+                WHERE o.repair_id = r.id AND o.master_id = ${user.id}
+              )
+              OR (
+                r.master_id IS NULL
+                AND r.status IN ('Новая', 'Нужен специалист')
+                AND trim(p.city) <> ''
+                AND lower(trim(p.city)) = lower(trim(r.city))
+              )
+            )`;
         if (!allowed.length) return json(res, 403, { error: 'Заявка доступна только мастерам города заказа.' });
       }
       const offers = owner
